@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.OptionalInt;
 import java.util.Scanner;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.fusesource.jansi.internal.CLibrary;
 
@@ -57,6 +58,7 @@ public class MvnMinCli {
 	private static boolean printMode;
 	private static boolean versionMode;
 	private static boolean buildIfEnabled = true;
+	private static List<String> excludePatterns = new ArrayList<>();
 
 	/**
 	 * The default command line entry point for mvnmin.
@@ -139,6 +141,9 @@ public class MvnMinCli {
 				diffSource.withFilesChangedInDiff(commitDiffArg);
 			}
 		}
+		if (!excludePatterns.isEmpty()) {
+			diffSource.withExcludePatterns(excludePatterns);
+		}
 		return new ModuleRequests(diffSource.diff(repository));
 	}
 
@@ -148,7 +153,8 @@ public class MvnMinCli {
 	 * @param out the PrintStream to report any issues to.
 	 */
 	private static void parseArgs(final String[] args, final PrintStream out) {
-		for (String arg : args) {
+		for (int x = 0; x < args.length; x++) {
+			String arg = args[x];
 			if (arg.matches("--all")) {
 				allPomMode = true;
 			} else if (arg.equals("-d") || arg.equals("--dry-run")) {
@@ -174,8 +180,22 @@ public class MvnMinCli {
 			} else if (arg.equals("-f") || arg.equals("--file")) {
 				out.println("The options '-f' and '--file' are not supported by mvnmin, exiting.");
 				exit(1);
+			} else if (arg.equals("--exclude")) {
+				if (x + 1 < args.length) {
+					excludePatterns = parseCommaSeparatedPatterns(args[x + 1]);
+					x++;
+				}
+			} else if (arg.startsWith("--exclude=")) {
+				excludePatterns = parseCommaSeparatedPatterns(arg.substring("--exclude=".length()));
 			}
 		}
+	}
+
+	private static List<String> parseCommaSeparatedPatterns(final String value) {
+		return Arrays.stream(value.split(","))
+				.map(String::trim)
+				.filter(s -> !s.isEmpty())
+				.collect(Collectors.toList());
 	}
 
 	private static void printUsage(final PrintStream out) {
@@ -194,6 +214,11 @@ public class MvnMinCli {
 		out.println("                               exclamation mark or hyphen: `-groupId:artifactId`");
 		out.println("    --nbi                      No build-if dependencies are considered, just ");
 		out.println("                               changed modules.");
+		out.println("    --exclude <patterns>       Comma-delimited list of glob patterns for files to");
+		out.println("                               exclude from change detection. Negate with '!'");
+		out.println("                               prefix. Example: '--exclude *.md' excludes markdown");
+		out.println("                               files at the root. '--exclude **/README.md' excludes");
+		out.println("                               all README.md at any depth.");
 		out.println();
 		out.println("  Scripting");
 		out.println("    -p                         Don't invoke maven, print out activated projects,");
@@ -307,6 +332,8 @@ public class MvnMinCli {
 		mavenArguments.removeIf(s -> s.equals("--nbi"));
 		mavenArguments.removeIf(s -> s.equals("-p"));
 		mavenArguments.removeIf(s -> s.equals("--version"));
+		removeArgPair(mavenArguments, "--exclude");
+		mavenArguments.removeIf(s -> s.startsWith("--exclude="));
 		return mavenArguments;
 	}
 
