@@ -15,7 +15,14 @@
 
 package com.elasticpath.tools.mavenminimal.diff;
 
+import java.nio.file.FileSystems;
+import java.nio.file.Path;
+import java.nio.file.PathMatcher;
+import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Set;
 
 import com.elasticpath.tools.mavenminimal.config.XmlMvnMinConfig;
@@ -26,10 +33,13 @@ import com.elasticpath.tools.mavenminimal.util.Logger;
  */
 public class RepoDiffBuilder {
 
+	private static final int GLOB_PATTERN_PREFIX_LENGTH = 3;
+
 	private String commitish;
 	private boolean includeDirtyFiles;
 	private boolean includeAllPoms;
 	private int maxDepth;
+	private final List<String> excludePatterns = new ArrayList<>();
 
 	/**
 	 * Force all pom.xml files to be included.
@@ -68,24 +78,37 @@ public class RepoDiffBuilder {
 	}
 
 	/**
+	 * @param excludePatterns list of glob patterns to exclude (negated with '!' prefix).
+	 * @return this instance.
+	 */
+	public RepoDiffBuilder withExcludePatterns(final List<String> excludePatterns) {
+		this.excludePatterns.addAll(excludePatterns);
+		return this;
+	}
+
+	/**
 	 * Find the set of differences.
 	 * @param projectRepository the repository to run the diff against.
 	 * @return the set of changed files.
 	 */
 	public Set<String> diff(final ProjectRepository projectRepository) {
-		final Set<String> files = new HashSet<>();
+		final Set<String> gitFiles = new HashSet<>();
 
 		if (commitish != null) {
 			Set<String> activatedByCommitish = projectRepository.gitDiffRange(commitish);
-			files.addAll(activatedByCommitish);
+			gitFiles.addAll(activatedByCommitish);
 			Logger.debug("These changes found in a commitish (" + commitish + "): " + activatedByCommitish);
 		}
 
 		if (includeDirtyFiles) {
 			Set<String> changedFiles = projectRepository.findDirtyFiles();
-			files.addAll(changedFiles);
+			gitFiles.addAll(changedFiles);
 			Logger.debug("Git status found these files are changed: " + changedFiles);
 		}
+
+		filterExcludedFiles(gitFiles);
+
+		final Set<String> files = new HashSet<>(gitFiles);
 
 		if (includeAllPoms) {
 			Set<String> allPoms = projectRepository.findAllPomFiles(maxDepth);
@@ -104,6 +127,49 @@ public class RepoDiffBuilder {
 		Logger.debug("Projects activated from files (" + projectIds.size() + "): " + projectIds);
 
 		return projectIds;
+	}
+
+	private void filterExcludedFiles(final Set<String> files) {
+		if (excludePatterns.isEmpty()) {
+			return;
+		}
+
+		for (Iterator<String> iter = files.iterator(); iter.hasNext();) {
+			String filePath = iter.next();
+			Path path = Paths.get(filePath);
+			boolean excluded = false;
+
+			for (String pattern : excludePatterns) {
+				boolean negated = pattern.startsWith("!");
+				String globPattern = negated ? pattern.substring(1) : pattern;
+				PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + globPattern);
+
+				boolean matches = matcher.matches(path);
+
+				// Patterns starting with **/ should also match root-level files
+				// (Java's PathMatcher requires a directory separator for **/ to match)
+				if (!matches && globPattern.startsWith("**/")) {
+					String filenamePattern = globPattern.substring(GLOB_PATTERN_PREFIX_LENGTH);
+					PathMatcher filenameMatcher = FileSystems.getDefault()
+							.getPathMatcher("glob:" + filenamePattern);
+					matches = filenameMatcher.matches(path.getFileName());
+				}
+
+				if (matches) {
+					if (negated) {
+						excluded = false;
+						Logger.debug("Re-including " + filePath + " via negation pattern " + pattern);
+					} else {
+						excluded = true;
+						Logger.debug("Excluding " + filePath + " via pattern " + pattern);
+					}
+				}
+			}
+
+			if (excluded) {
+				iter.remove();
+			}
+		}
 	}
 
 }
